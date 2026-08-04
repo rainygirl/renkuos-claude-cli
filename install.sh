@@ -1,0 +1,218 @@
+#!/bin/sh
+# install.sh - install Claude Code on HaikuOS.
+#
+# Anthropic ships Claude Code as one native binary, compiled with Bun, for
+# darwin and linux on x64/arm64. There is no Haiku build and no 32-bit build,
+# so https://claude.ai/install.sh has nothing to give this machine.
+#
+# What works instead: Claude Code was a plain Node.js bundle up to and
+# including v2.1.112, and HaikuPorts has Node 20. So this installs that last
+# pure-JS release and runs it on the packaged Node. Nothing is compiled and
+# nothing is patched - it is the unmodified npm tarball.
+#
+# What it puts where:
+#
+#   pkgman                                  nodejs20[_x86], ripgrep[_x86]
+#   ~/config/non-packaged/lib/claude-code   the cli.js bundle from npm
+#   ~/config/non-packaged/bin/claude        launcher (already on the default PATH)
+#
+# Two environment variables the launcher sets, both load-bearing:
+#
+#   USE_BUILTIN_RIPGREP=0   the npm package vendors ripgrep for linux/darwin
+#                           only, so point Claude Code at the pkgman one.
+#   DISABLE_AUTOUPDATER=1   without it Claude Code updates itself to 2.1.113
+#                           or later, which is the native-binary wrapper, and
+#                           then nothing runs at all.
+#
+# Usage:
+#   ./install.sh
+#   ./install.sh --uninstall
+#
+# Options:
+#   --version VER   Claude Code version (default: 2.1.112). Later releases are
+#                   native-only and cannot run here.
+#   --prefix DIR    install root (default: ~/config/non-packaged)
+#   --no-pkgman     never call pkgman; fail if node or ripgrep is missing
+#   --heap MB       V8 old-space limit for the launcher (default: 40% of RAM,
+#                   capped at 1024). 0 leaves Node's own default alone.
+#   --force         install even if the version asked for looks native-only
+#   --uninstall     remove the launcher and the bundle (leaves pkgman packages)
+set -eu
+
+CC_VERSION=2.1.112
+LAST_JS_VERSION=2.1.112
+REGISTRY=${REGISTRY:-https://registry.npmjs.org}
+HEAP_CAP_MB=1024
+HEAP_SHARE=40
+
+prefix=$HOME/config/non-packaged
+use_pkgman=1
+force=0
+uninstall=0
+heap=
+
+die() { echo "error: $*" >&2; exit 1; }
+note() { echo "==> $*"; }
+
+while [ $# -gt 0 ]; do
+	case $1 in
+		--version) [ $# -ge 2 ] || die "--version needs a version"; CC_VERSION=$2; shift 2 ;;
+		--prefix) [ $# -ge 2 ] || die "--prefix needs a directory"; prefix=$2; shift 2 ;;
+		--no-pkgman) use_pkgman=0; shift ;;
+		--heap) [ $# -ge 2 ] || die "--heap needs a size in MB"; heap=$2; shift 2 ;;
+		--force) force=1; shift ;;
+		--uninstall) uninstall=1; shift ;;
+		-h|--help) sed -n '2,39p' "$0"; exit 0 ;;
+		*) die "unknown option: $1 (try --help)" ;;
+	esac
+done
+
+bindir=$prefix/bin
+libdir=$prefix/lib/claude-code
+
+if [ "$uninstall" = 1 ]; then
+	note "removing $bindir/claude"
+	rm -f "$bindir/claude"
+	note "removing $libdir"
+	rm -rf "$libdir"
+	echo
+	echo "Done. The pkgman packages were left alone. To drop those too:"
+	echo "  pkgman uninstall nodejs20_x86 ripgrep_x86"
+	exit 0
+fi
+
+[ "$(uname -s)" = Haiku ] || die "this installer is for HaikuOS (found $(uname -s))"
+
+# Secondary-arch packages on a gcc2 hybrid carry an _x86 suffix; a plain
+# x86_64 install does not. Only x86_gcc2 has actually been tested.
+arch=$(getarch 2>/dev/null || echo unknown)
+case $arch in
+	x86_gcc2|x86) pkgsuffix=_x86 ;;
+	x86_64) pkgsuffix= ;;
+	*) die "unsupported Haiku architecture: $arch" ;;
+esac
+
+# 2.1.113 is where the npm package became a 24 KB stub that downloads a native
+# binary. Refuse to install one of those unless the user insists.
+newer_than_last_js() {
+	[ "$CC_VERSION" = "$LAST_JS_VERSION" ] && return 1
+	[ "$(printf '%s\n%s\n' "$CC_VERSION" "$LAST_JS_VERSION" | sort -V | tail -1)" = "$CC_VERSION" ]
+}
+if newer_than_last_js && [ "$force" = 0 ]; then
+	die "$CC_VERSION is newer than $LAST_JS_VERSION, so it ships a native binary
+       for linux/darwin only and will not run on Haiku. Use --force to try anyway."
+fi
+
+fetch() {
+	# fetch URL OUTFILE
+	if command -v curl >/dev/null 2>&1; then
+		curl -fsSL -o "$2" "$1"
+	elif command -v wget >/dev/null 2>&1; then
+		wget -q -O "$2" "$1"
+	else
+		die "need curl or wget to download; try: pkgman install wget"
+	fi
+}
+
+ensure_pkg() {
+	# ensure_pkg COMMAND PACKAGE
+	command -v "$1" >/dev/null 2>&1 && return 0
+	[ "$use_pkgman" = 1 ] || die "$1 not found and --no-pkgman was given (pkgman install $2)"
+	note "installing $2"
+	pkgman install -y "$2" || die "pkgman could not install $2"
+	command -v "$1" >/dev/null 2>&1 || die "$2 installed but $1 is still not on PATH"
+}
+
+ensure_pkg node "nodejs20$pkgsuffix"
+ensure_pkg rg "ripgrep$pkgsuffix"
+
+node_major=$(node -p "process.versions.node.split('.')[0]" 2>/dev/null) ||
+	die "node is on PATH but does not run"
+[ "$node_major" -ge 18 ] ||
+	die "Claude Code $CC_VERSION needs Node 18 or newer, found $(node -v)"
+note "node $(node -v) ($(node -p 'process.platform + "/" + process.arch'))"
+note "ripgrep $(rg --version | head -1 | awk '{print $2}')"
+
+mkdir -p "$bindir" "$prefix/lib"
+
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/haiku-claude.XXXXXX") || die "cannot create a temp directory"
+trap 'rm -rf "$tmp"' EXIT INT TERM
+
+url=$REGISTRY/@anthropic-ai/claude-code/-/claude-code-$CC_VERSION.tgz
+note "downloading claude-code $CC_VERSION"
+fetch "$url" "$tmp/cc.tgz" || die "download failed: $url"
+
+note "unpacking into $libdir"
+tar xzf "$tmp/cc.tgz" -C "$tmp" || die "the download is not a valid tarball"
+[ -f "$tmp/package/cli.js" ] ||
+	die "$CC_VERSION has no cli.js - it is a native-binary release, not a JS one"
+rm -rf "$libdir"
+mv "$tmp/package" "$libdir"
+
+# The vendored ripgrep and JetBrains plugin are linux/darwin payload, ~40 MB
+# of it, and nothing here can run them.
+rm -rf "$libdir/vendor"
+
+# Node's own default old-space limit on 32-bit is about 522 MB, and that - not
+# physical memory - is what Claude Code runs into first. Swap cannot raise a
+# limit V8 imposes on itself, so raise it explicitly. Stay well short of where
+# a 2 GB machine starts thrashing: 1 GB of live heap was reachable there, but
+# only just.
+if [ -z "$heap" ]; then
+	ram_bytes=$(sysinfo -mem 2>/dev/null | sed -n '1s#.*/[[:space:]]*\([0-9][0-9]*\).*#\1#p')
+	if [ -n "${ram_bytes:-}" ] && [ "$ram_bytes" -gt 0 ] 2>/dev/null; then
+		heap=$(( ram_bytes / 1048576 * HEAP_SHARE / 100 ))
+		[ "$heap" -gt "$HEAP_CAP_MB" ] && heap=$HEAP_CAP_MB
+	else
+		heap=0
+		note "cannot read total RAM; leaving Node's default heap limit alone"
+	fi
+fi
+[ "$heap" -ge 0 ] 2>/dev/null || die "--heap wants a number of megabytes, got: $heap"
+
+note "writing $bindir/claude"
+{
+	echo '#!/bin/sh'
+	echo "# Claude Code on HaikuOS. Installed by haiku-claude/install.sh."
+	echo '#'
+	echo "# There is no native Claude Code binary for Haiku, so this runs the last"
+	echo "# pure-JS npm release ($CC_VERSION) on the pkgman Node."
+	echo '#'
+	echo "# USE_BUILTIN_RIPGREP=0  the vendored ripgrep is linux/darwin-only; use the"
+	echo "#                        pkgman ripgrep instead."
+	echo "# DISABLE_AUTOUPDATER=1  an update would replace this with a native binary"
+	echo "#                        that cannot execute here."
+	echo 'export USE_BUILTIN_RIPGREP=0'
+	echo 'export DISABLE_AUTOUPDATER=1'
+	if [ "$heap" -gt 0 ]; then
+		echo ''
+		echo "# 32-bit Node caps the V8 old-space heap near 522 MB by default, which is"
+		echo "# the ceiling Claude Code hits on a big context. Raise it, but leave an"
+		echo "# explicit NODE_OPTIONS alone so it can still be overridden per run."
+		echo 'case "${NODE_OPTIONS-}" in'
+		echo '	*max-old-space-size*) ;;'
+		echo "	*) NODE_OPTIONS=\"--max-old-space-size=$heap \${NODE_OPTIONS-}\"; export NODE_OPTIONS ;;"
+		echo 'esac'
+		echo ''
+	fi
+	echo "exec node \"$libdir/cli.js\" \"\$@\""
+} > "$bindir/claude"
+chmod +x "$bindir/claude"
+if [ "$heap" -gt 0 ]; then
+	note "V8 old-space limit: $heap MB (change with --heap, or NODE_OPTIONS at runtime)"
+fi
+
+installed=$("$bindir/claude" --version 2>&1) || die "installed, but it will not start: $installed"
+note "$installed"
+
+echo
+echo "Installed to $libdir"
+case ":$PATH:" in
+	*":$bindir:"*) echo "Run: claude" ;;
+	*) echo "Run: $bindir/claude"
+	   echo "($bindir is not on your PATH)" ;;
+esac
+echo
+echo "First run walks through a theme picker, then /login. Haiku has no"
+echo "browser handoff over ssh, so copy the login URL to another machine and"
+echo "paste the code back."
