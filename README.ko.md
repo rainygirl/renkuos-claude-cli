@@ -1,7 +1,7 @@
-# HaikuOS에서 Claude Code 쓰기
+# RenkuOS에서 Claude Code 쓰기
 
-Anthropic의 Claude Code를 HaikuOS에서, 32비트 x86을 포함해 네이티브로 돌리는
-비공식 설치 스크립트입니다.
+Anthropic의 Claude Code를 RenkuOS(와 Haiku)에서 네이티브로 돌리는 비공식 설치
+스크립트입니다. 32비트 x86(`x86_gcc2`)과 `x86_64` 둘 다 지원합니다.
 
 포크도 패치도 아닙니다. 아직 순수 JavaScript였던 마지막 릴리스의 npm tarball을
 그대로 받아서, HaikuPorts가 이미 제공하는 Node 위에서 실행할 뿐입니다.
@@ -24,31 +24,41 @@ Haiku 빌드는 없고, 32비트 빌드는 어느 OS용도 없습니다. 이 바
 npm도 우회로가 못 됩니다. **v2.1.113**부터 npm 패키지는 24KB짜리 껍데기이고,
 `postinstall`이 위와 똑같은 네이티브 바이너리를 받아다 놓을 뿐입니다.
 
+최신 바이너리에서 JavaScript를 꺼내 Node로 돌리는 것도 안 됩니다.
+**v2.1.357**(2026-12-23 확인)의 `linux-x64` 바이너리는 311MB짜리 Bun 실행 파일인데,
+애플리케이션 코드가 x86-64 기계어로 AOT 컴파일되어 있습니다. 내장 모듈 테이블의
+`cli` 항목에는 소스도 바이트코드도 없고, 데이터로 남은 건 Markdown과 기타
+에셋뿐입니다. 그리고 RenkuOS에는 그 바이너리를 직접 돌릴 Linux 바이너리 호환
+계층이 없습니다.
+
 ## 되는 방법
 
 **v2.1.112**까지는 `@anthropic-ai/claude-code`가 의존성 없는 `cli.js` 번들 하나였고
-`engines`도 `node >=18.0.0`이었습니다. HaikuPorts에는 `nodejs20_x86`
-(Node 20.15.1)이 있습니다. 이 둘을 붙이면 TUI, 테마 선택, 툴 호출까지 다 돕니다.
+`engines`도 `node >=18.0.0`이었습니다. HaikuPorts에는 두 아키텍처 모두 Node
+20.15.1이 있습니다(`x86_gcc2`는 `nodejs20_x86`, `x86_64`는 `nodejs20`). 이 둘을
+붙이면 TUI, 테마 선택, 툴 호출까지 다 돕니다.
 
 ```
 $ node -p "process.platform + '/' + process.arch"
-haiku/ia32
+haiku/ia32                      # x86_gcc2
+haiku/x64                       # x86_64
 $ claude --version
 2.1.112 (Claude Code)
 ```
 
 ## 설치
 
-Haiku 머신에서:
+RenkuOS 머신에서:
 
 ```sh
 ./install.sh
 ```
 
-`nodejs20_x86`과 `ripgrep_x86`이 없으면 `pkgman`으로 설치하고, Claude Code를
+Node 20과 ripgrep이 없으면 `pkgman`으로 설치하고(`x86_gcc2`는 `nodejs20_x86`,
+`ripgrep_x86`, `x86_64`는 `nodejs20`, `ripgrep`), Claude Code를
 `~/config/non-packaged/lib/claude-code`에 풀고, 런처를
-`~/config/non-packaged/bin/claude`에 씁니다. 이 경로는 Haiku 기본 PATH에
-이미 포함되어 있습니다.
+`~/config/non-packaged/bin/claude`에 씁니다. 이 경로는 기본 PATH에 이미 포함되어
+있습니다.
 
 ```sh
 claude
@@ -70,6 +80,8 @@ claude
                 네이티브 전용이라 여기서 실행되지 않습니다.
 --prefix DIR    설치 루트 (기본값 ~/config/non-packaged)
 --no-pkgman     pkgman을 호출하지 않음. node나 ripgrep이 없으면 실패
+--heap MB       런처의 V8 old-space 상한 (기본값: x86_gcc2는 RAM의 40%,
+                최대 1024. x86_64는 Node 자체 기본값). 0이면 Node 기본값 유지
 --force         네이티브 전용으로 보이는 버전도 강행
 --uninstall     런처와 번들 제거
 ```
@@ -85,7 +97,7 @@ exec node ~/config/non-packaged/lib/claude-code/cli.js "$@"
 - `USE_BUILTIN_RIPGREP=0` - npm 패키지에 들어 있는 ripgrep은 linux/darwin
   빌드뿐입니다. 설치 스크립트는 그 `vendor/` 트리를 지우고(여기서 실행할 수
   없는 바이너리와 JetBrains jar 약 34MB. 48MB -> 14MB로 줄어듭니다)
-  `ripgrep_x86`을 쓰도록 합니다.
+  pkgman으로 설치한 ripgrep을 쓰도록 합니다.
 - `DISABLE_AUTOUPDATER=1` - **없으면 안 됩니다.** 이게 없으면 Claude Code가
   스스로 2.1.113 이상으로 업데이트하는데, 그건 네이티브 바이너리 래퍼라
   그 시점부터 아예 실행이 안 됩니다.
@@ -95,11 +107,13 @@ exec node ~/config/non-packaged/lib/claude-code/cli.js "$@"
 - **2.1.112에 고정됩니다.** Claude Code가 Bun 바이너리로 배포되는 한 업그레이드
   경로가 없습니다. 그 이후에 추가된 기능은 여기 없습니다.
 - **메모리가 가장 빡빡한 제약입니다.** 아래를 참고하세요.
-- Haiku 기본 설치에는 `curl`이 없습니다. Claude Code 자체는 필요 없지만,
-  Claude에게 시키는 셸 명령이 필요로 할 수 있습니다 - `pkgman install curl`.
-- Haiku R1~beta6 (hrev99002), `x86_gcc2`, 실기에서 테스트했습니다. 스크립트가
-  `x86_64` Haiku도 처리하긴 하지만 그쪽은 검증하지 않았습니다. x86_64라면
-  호환 계층으로 리눅스 바이너리를 돌리는 편이 나을 수도 있습니다.
+- `curl`이 없는 이미지도 있습니다. Claude Code 자체는 필요 없지만, Claude에게
+  시키는 셸 명령이 필요로 할 수 있습니다 - `pkgman install curl`.
+- 테스트한 환경:
+  - `x86_gcc2`: Haiku R1~beta6 (hrev99002), 실기. 로그인과 툴 호출까지.
+  - `x86_64`: RenkuOS hrev60072+221, QEMU (2026-12-23). 설치,
+    `claude --version`, 테마 선택을 거쳐 `/login` URL이 나오는 화면까지,
+    `--uninstall`. 로그인한 세션은 `x86_64`에서 아직 돌려보지 않았습니다.
 
 ## 메모리, 그리고 스왑이 답이 아닌 이유
 
@@ -129,7 +143,8 @@ ls -l /var/swap
 필요합니다).
 
 실제로 도움이 되는 건 상한을 올리는 것이고, 설치 스크립트가 이제 그렇게 합니다.
-런처에 `--max-old-space-size`를 RAM의 40%(최대 1024MB)로 설정합니다.
+`x86_gcc2`에서는 런처에 `--max-old-space-size`를 RAM의 40%(최대 1024MB)로
+설정합니다.
 
 ```
 ==> V8 old-space limit: 814 MB
@@ -149,6 +164,10 @@ NODE_OPTIONS=--max-old-space-size=1200 claude
 4분이 지나도 들어오지 않았습니다. 스왑이 개입하는 지점이 바로 여기이고, 빠른
 크래시를 쓸 수 없는 머신으로 바꿔줄 뿐입니다. 40% 기본값은 힙을 RAM 안에
 유지합니다.
+
+`x86_64`에는 해당하지 않습니다. 64비트 Node는 RAM에 맞춰 상한을 스스로 정하므로
+(4GB 머신에서 2095MB) 런처가 건드리지 않습니다. 32비트용 상한을 걸면 오히려
+낮아질 뿐입니다.
 
 ## 라이선스
 

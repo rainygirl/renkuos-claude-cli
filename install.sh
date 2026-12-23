@@ -1,9 +1,11 @@
 #!/bin/sh
-# install.sh - install Claude Code on HaikuOS.
+# install.sh - install Claude Code on RenkuOS (and Haiku), x86_gcc2 or x86_64.
 #
 # Anthropic ships Claude Code as one native binary, compiled with Bun, for
 # darwin and linux on x64/arm64. There is no Haiku build and no 32-bit build,
-# so https://claude.ai/install.sh has nothing to give this machine.
+# so https://claude.ai/install.sh has nothing to give this machine. Nor can
+# the JavaScript be taken out of that binary: in current releases it is
+# compiled ahead of time to Linux x86-64 machine code, with no source left in.
 #
 # What works instead: Claude Code was a plain Node.js bundle up to and
 # including v2.1.112, and HaikuPorts has Node 20. So this installs that last
@@ -33,8 +35,9 @@
 #                   native-only and cannot run here.
 #   --prefix DIR    install root (default: ~/config/non-packaged)
 #   --no-pkgman     never call pkgman; fail if node or ripgrep is missing
-#   --heap MB       V8 old-space limit for the launcher (default: 40% of RAM,
-#                   capped at 1024). 0 leaves Node's own default alone.
+#   --heap MB       V8 old-space limit for the launcher. Default on x86_gcc2:
+#                   40% of RAM, capped at 1024. Default on x86_64: 0.
+#                   0 leaves Node's own default alone.
 #   --force         install even if the version asked for looks native-only
 #   --uninstall     remove the launcher and the bundle (leaves pkgman packages)
 set -eu
@@ -62,7 +65,7 @@ while [ $# -gt 0 ]; do
 		--heap) [ $# -ge 2 ] || die "--heap needs a size in MB"; heap=$2; shift 2 ;;
 		--force) force=1; shift ;;
 		--uninstall) uninstall=1; shift ;;
-		-h|--help) sed -n '2,39p' "$0"; exit 0 ;;
+		-h|--help) sed -n '2,42p' "$0"; exit 0 ;;
 		*) die "unknown option: $1 (try --help)" ;;
 	esac
 done
@@ -76,20 +79,23 @@ if [ "$uninstall" = 1 ]; then
 	note "removing $libdir"
 	rm -rf "$libdir"
 	echo
+	sfx=
+	case $(getarch 2>/dev/null) in x86_gcc2|x86) sfx=_x86 ;; esac
 	echo "Done. The pkgman packages were left alone. To drop those too:"
-	echo "  pkgman uninstall nodejs20_x86 ripgrep_x86"
+	echo "  pkgman uninstall nodejs20$sfx ripgrep$sfx"
 	exit 0
 fi
 
-[ "$(uname -s)" = Haiku ] || die "this installer is for HaikuOS (found $(uname -s))"
+# RenkuOS still reports itself as Haiku.
+[ "$(uname -s)" = Haiku ] || die "this installer is for RenkuOS or Haiku (found $(uname -s))"
 
 # Secondary-arch packages on a gcc2 hybrid carry an _x86 suffix; a plain
-# x86_64 install does not. Only x86_gcc2 has actually been tested.
+# x86_64 install does not. Both have been tested on RenkuOS.
 arch=$(getarch 2>/dev/null || echo unknown)
 case $arch in
-	x86_gcc2|x86) pkgsuffix=_x86 ;;
-	x86_64) pkgsuffix= ;;
-	*) die "unsupported Haiku architecture: $arch" ;;
+	x86_gcc2|x86) pkgsuffix=_x86 bits=32 ;;
+	x86_64) pkgsuffix= bits=64 ;;
+	*) die "unsupported architecture: $arch" ;;
 esac
 
 # 2.1.113 is where the npm package became a 24 KB stub that downloads a native
@@ -158,6 +164,12 @@ rm -rf "$libdir/vendor"
 # limit V8 imposes on itself, so raise it explicitly. Stay well short of where
 # a 2 GB machine starts thrashing: 1 GB of live heap was reachable there, but
 # only just.
+#
+# 64-bit Node already sizes its limit from RAM (2 GB on a 4 GB machine), so
+# the 32-bit cap would only lower it there. Leave it alone.
+if [ -z "$heap" ] && [ "$bits" = 64 ]; then
+	heap=0
+fi
 if [ -z "$heap" ]; then
 	ram_bytes=$(sysinfo -mem 2>/dev/null | sed -n '1s#.*/[[:space:]]*\([0-9][0-9]*\).*#\1#p')
 	if [ -n "${ram_bytes:-}" ] && [ "$ram_bytes" -gt 0 ] 2>/dev/null; then
@@ -173,9 +185,9 @@ fi
 note "writing $bindir/claude"
 {
 	echo '#!/bin/sh'
-	echo "# Claude Code on HaikuOS. Installed by haiku-claude/install.sh."
+	echo "# Claude Code on RenkuOS/Haiku. Installed by renkuos-claude-cli/install.sh."
 	echo '#'
-	echo "# There is no native Claude Code binary for Haiku, so this runs the last"
+	echo "# There is no Claude Code binary for this OS, so this runs the last"
 	echo "# pure-JS npm release ($CC_VERSION) on the pkgman Node."
 	echo '#'
 	echo "# USE_BUILTIN_RIPGREP=0  the vendored ripgrep is linux/darwin-only; use the"
@@ -213,6 +225,6 @@ case ":$PATH:" in
 	   echo "($bindir is not on your PATH)" ;;
 esac
 echo
-echo "First run walks through a theme picker, then /login. Haiku has no"
-echo "browser handoff over ssh, so copy the login URL to another machine and"
+echo "First run walks through a theme picker, then /login. Over ssh there is"
+echo "no browser to hand off to, so copy the login URL to another machine and"
 echo "paste the code back."
