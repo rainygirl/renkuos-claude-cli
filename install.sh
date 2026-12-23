@@ -1,5 +1,6 @@
 #!/bin/sh
-# install.sh - install Claude Code on RenkuOS (and Haiku), x86_gcc2 or x86_64.
+# install.sh - install Claude Code on RenkuOS (and Haiku): x86_gcc2, x86_64
+# or arm64.
 #
 # Anthropic ships Claude Code as one native binary, compiled with Bun, for
 # darwin and linux on x64/arm64. There is no Haiku build and no 32-bit build,
@@ -8,13 +9,16 @@
 # compiled ahead of time to Linux x86-64 machine code, with no source left in.
 #
 # What works instead: Claude Code was a plain Node.js bundle up to and
-# including v2.1.112, and HaikuPorts has Node 20. So this installs that last
-# pure-JS release and runs it on the packaged Node. Nothing is compiled and
+# including v2.1.112, and there is a packaged Node for every architecture
+# here: Node 20 from HaikuPorts on x86_gcc2 and x86_64, Node 24 (nodejs_bin)
+# from https://pkgman.rainygirl.com/arm64 on arm64. So this installs that
+# last pure-JS release and runs it on the packaged Node. Nothing is compiled and
 # nothing is patched - it is the unmodified npm tarball.
 #
 # What it puts where:
 #
-#   pkgman                                  nodejs20[_x86], ripgrep[_x86]
+#   pkgman                                  nodejs20[_x86], ripgrep[_x86];
+#                                           arm64: nodejs_bin, ripgrep
 #   ~/config/non-packaged/lib/claude-code   the cli.js bundle from npm
 #   ~/config/non-packaged/bin/claude        launcher (already on the default PATH)
 #
@@ -36,7 +40,7 @@
 #   --prefix DIR    install root (default: ~/config/non-packaged)
 #   --no-pkgman     never call pkgman; fail if node or ripgrep is missing
 #   --heap MB       V8 old-space limit for the launcher. Default on x86_gcc2:
-#                   40% of RAM, capped at 1024. Default on x86_64: 0.
+#                   40% of RAM, capped at 1024. On x86_64 and arm64: 0.
 #                   0 leaves Node's own default alone.
 #   --force         install even if the version asked for looks native-only
 #   --uninstall     remove the launcher and the bundle (leaves pkgman packages)
@@ -65,7 +69,7 @@ while [ $# -gt 0 ]; do
 		--heap) [ $# -ge 2 ] || die "--heap needs a size in MB"; heap=$2; shift 2 ;;
 		--force) force=1; shift ;;
 		--uninstall) uninstall=1; shift ;;
-		-h|--help) sed -n '2,42p' "$0"; exit 0 ;;
+		-h|--help) sed -n '2,46p' "$0"; exit 0 ;;
 		*) die "unknown option: $1 (try --help)" ;;
 	esac
 done
@@ -79,10 +83,13 @@ if [ "$uninstall" = 1 ]; then
 	note "removing $libdir"
 	rm -rf "$libdir"
 	echo
-	sfx=
-	case $(getarch 2>/dev/null) in x86_gcc2|x86) sfx=_x86 ;; esac
+	pkgs="nodejs20 ripgrep"
+	case $(getarch 2>/dev/null) in
+		x86_gcc2|x86) pkgs="nodejs20_x86 ripgrep_x86" ;;
+		arm64) pkgs="nodejs_bin ripgrep" ;;
+	esac
 	echo "Done. The pkgman packages were left alone. To drop those too:"
-	echo "  pkgman uninstall nodejs20$sfx ripgrep$sfx"
+	echo "  pkgman uninstall $pkgs"
 	exit 0
 fi
 
@@ -90,11 +97,14 @@ fi
 [ "$(uname -s)" = Haiku ] || die "this installer is for RenkuOS or Haiku (found $(uname -s))"
 
 # Secondary-arch packages on a gcc2 hybrid carry an _x86 suffix; a plain
-# x86_64 install does not. Both have been tested on RenkuOS.
+# x86_64 install does not. arm64 has Node only as nodejs_bin, in the RENKU
+# Apps repository. All three have been tested on RenkuOS.
+ARM64_REPO=https://pkgman.rainygirl.com/arm64
 arch=$(getarch 2>/dev/null || echo unknown)
 case $arch in
-	x86_gcc2|x86) pkgsuffix=_x86 bits=32 ;;
-	x86_64) pkgsuffix= bits=64 ;;
+	x86_gcc2|x86) nodepkg=nodejs20_x86 rgpkg=ripgrep_x86 bits=32 ;;
+	x86_64) nodepkg=nodejs20 rgpkg=ripgrep bits=64 ;;
+	arm64) nodepkg=nodejs_bin rgpkg=ripgrep bits=64 ;;
 	*) die "unsupported architecture: $arch" ;;
 esac
 
@@ -129,14 +139,41 @@ ensure_pkg() {
 	command -v "$1" >/dev/null 2>&1 || die "$2 installed but $1 is still not on PATH"
 }
 
-ensure_pkg node "nodejs20$pkgsuffix"
-ensure_pkg rg "ripgrep$pkgsuffix"
+# nodejs_bin lives in the RENKU Apps repository, which not every arm64
+# image has configured.
+if [ "$arch" = arm64 ] && [ "$use_pkgman" = 1 ] &&
+	! command -v node >/dev/null 2>&1 &&
+	! pkgman list-repos 2>/dev/null | grep -q "$ARM64_REPO"; then
+	note "adding the RENKU Apps repository ($ARM64_REPO) for nodejs_bin"
+	pkgman add-repo "$ARM64_REPO" || die "pkgman could not add $ARM64_REPO"
+fi
+
+ensure_pkg node "$nodepkg"
+if [ "$arch" = arm64 ] && ! command -v rg >/dev/null 2>&1 &&
+	{ [ "$use_pkgman" = 0 ] || ! pkgman install -y "$rgpkg"; }; then
+	die "no rg. On arm64 ripgrep may not be in a repository yet: build it
+       with ripgrep-arm64/ in this repository, then
+       pkgman install ./ripgrep-<version>-arm64.hpkg"
+fi
+ensure_pkg rg "$rgpkg"
 
 node_major=$(node -p "process.versions.node.split('.')[0]" 2>/dev/null) ||
 	die "node is on PATH but does not run"
 [ "$node_major" -ge 18 ] ||
 	die "Claude Code $CC_VERSION needs Node 18 or newer, found $(node -v)"
 note "node $(node -v) ($(node -p 'process.platform + "/" + process.arch'))"
+
+# Claude Code talks to its API over TLS, through the OpenSSL built into Node.
+# nodejs_bin 24.21.0-3 on arm64 has a broken one: EC keys are "not on curve",
+# certificate public keys fail to decode, and the first TLS context never
+# comes back (the system's own OpenSSL on the same machine is fine). Claude
+# Code would then hang at start. An EC key pair is the quick test: it fails
+# at once and needs no network.
+node -e "require('crypto').generateKeyPairSync('ec', {namedCurve: 'P-256'})" \
+	>/dev/null 2>&1 < /dev/null ||
+	die "this node's built-in OpenSSL is broken (an EC key pair fails), so
+       Claude Code could not reach its API. On arm64 this is nodejs_bin
+       24.21.0-3; it needs a nodejs_bin with working crypto."
 note "ripgrep $(rg --version | head -1 | awk '{print $2}')"
 
 mkdir -p "$bindir" "$prefix/lib"
@@ -165,8 +202,8 @@ rm -rf "$libdir/vendor"
 # a 2 GB machine starts thrashing: 1 GB of live heap was reachable there, but
 # only just.
 #
-# 64-bit Node already sizes its limit from RAM (2 GB on a 4 GB machine), so
-# the 32-bit cap would only lower it there. Leave it alone.
+# 64-bit Node (x86_64, arm64) already sizes its limit from RAM (2 GB on a
+# 4 GB machine), so the 32-bit cap would only lower it there. Leave it alone.
 if [ -z "$heap" ] && [ "$bits" = 64 ]; then
 	heap=0
 fi

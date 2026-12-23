@@ -1,7 +1,9 @@
 # Claude Code on RenkuOS
 
 An unofficial installer that gets Anthropic's Claude Code running natively on
-RenkuOS (and Haiku), on both 32-bit x86 (`x86_gcc2`) and `x86_64`.
+RenkuOS (and Haiku), on both 32-bit x86 (`x86_gcc2`) and `x86_64`. The
+installer handles `arm64` too, but there it stops for now: see
+[arm64](#arm64).
 
 Nothing here is a fork or a patch. It installs the unmodified npm tarball of
 the last release that was still plain JavaScript, and runs it on the Node that
@@ -120,6 +122,51 @@ exec node ~/config/non-packaged/lib/claude-code/cli.js "$@"
     `claude --version`, the TUI through the theme picker and up to the
     `/login` URL, `--uninstall`. A logged-in session has not been tried on
     `x86_64` yet.
+  - `arm64`: see below.
+
+## arm64
+
+`install.sh` knows arm64: Node is `nodejs_bin` (Node 24.21.0) from the RENKU
+Apps repository, `https://pkgman.rainygirl.com/arm64`, which the installer
+adds if node is missing and the repository is not configured. The heap is left
+to Node, as on `x86_64`.
+
+**It does not get Claude Code running yet.** `nodejs_bin` 24.21.0-3 has a
+broken built-in OpenSSL (checked 2026-12-23 on a RenkuOS arm64 CI image,
+hrev60072+2419, in QEMU):
+
+- an EC key pair fails: `error:0800006B:elliptic curve routines::point is not
+  on curve`;
+- a certificate's public key fails to decode (`X509_PUBKEY_get0:decode
+  error`), so `--use-openssl-ca` connections fail;
+- `tls.createSecureContext()` never returns, so an `https` request to the API
+  hangs;
+- after `require('tls')`, node crashes in a thread at exit and the process
+  never ends - so even `claude --version` prints and then hangs.
+
+The system's own OpenSSL 3.5.9 on the same machine works (`openssl s_client`
+to the API verifies). So the fix belongs in `nodejs_bin` - built against the
+system OpenSSL (`--shared-openssl`) or with its bundled one fixed - not here.
+Until then `install.sh` tests for it (an EC key pair, which fails at once
+with no network) and stops with a message instead of leaving a launcher that
+hangs.
+
+ripgrep: no repository has an arm64 package yet. [`ripgrep-arm64/`](ripgrep-arm64)
+builds ripgrep 14.1.1 natively on RenkuOS arm64 (`rust_bin` 1.90.0,
+crates vendored, no network) and packages it as
+`ripgrep-14.1.1-1-arm64.hpkg`; it is not published. Without `rg` the
+installer stops and says so.
+
+```sh
+ripgrep-arm64/fetch-source.sh                   # any machine with cargo
+sh build-native.sh ripgrep-14.1.1-vendored.tgz  # on RenkuOS arm64
+ripgrep-arm64/make-hpkg.sh BUILDDIR             # here, or on RenkuOS
+pkgman install ./ripgrep-14.1.1-1-arm64.hpkg    # on RenkuOS arm64
+```
+
+Tested there: the build (41 s), `rg --version` (NEON), a search with Korean
+text, `--files`; installing the package; `install.sh` with no `rg` (stops
+with the hint), with `rg` (stops at the OpenSSL test), and `--uninstall`.
 
 ## Memory, and why swap is not the answer
 
