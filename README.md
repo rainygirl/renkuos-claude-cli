@@ -1,9 +1,8 @@
 # Claude Code on RenkuOS
 
 An unofficial installer that gets Anthropic's Claude Code running natively on
-RenkuOS (and Haiku), on both 32-bit x86 (`x86_gcc2`) and `x86_64`. The
-installer handles `arm64` too, but there it stops for now: see
-[arm64](#arm64).
+RenkuOS (and Haiku): 32-bit x86 (`x86_gcc2`), `x86_64` and `arm64` (with
+`nodejs_bin` 24.21.0-4 or later, see [arm64](#arm64)).
 
 Nothing here is a fork or a patch. It installs the unmodified npm tarball of
 the last release that was still plain JavaScript, and runs it on the Node that
@@ -122,7 +121,11 @@ exec node ~/config/non-packaged/lib/claude-code/cli.js "$@"
     `claude --version`, the TUI through the theme picker and up to the
     `/login` URL, `--uninstall`. A logged-in session has not been tried on
     `x86_64` yet.
-  - `arm64`: see below.
+  - `arm64`: RenkuOS hrev60072+2419 (CI image) in QEMU (2026-12-23), with
+    `nodejs_bin` 24.21.0-4 and the ripgrep below. Install,
+    `claude --version`, the TUI, a prompt, a permission prompt and a tool
+    call against a stand-in Messages API, and `claude -p` reaching the real
+    API over TLS (a dummy key: "Invalid API key"). Not logged in.
 
 ## arm64
 
@@ -131,31 +134,27 @@ Apps repository, `https://pkgman.rainygirl.com/arm64`, which the installer
 adds if node is missing and the repository is not configured. The heap is left
 to Node, as on `x86_64`.
 
-**It does not get Claude Code running yet.** `nodejs_bin` 24.21.0-3 has a
-broken built-in OpenSSL (checked 2026-12-23 on a RenkuOS arm64 CI image,
-hrev60072+2419, in QEMU):
+**It needs `nodejs_bin` 24.21.0-4 or later.** 24.21.0-3's built-in
+OpenSSL was compiled with the wrong configuration: Node's
+`deps/openssl/config/*.h` pick a platform's OpenSSL config by
+`__linux` + CPU and fall back to `linux-elf` (32-bit x86) for anything else,
+Haiku included. So OpenSSL's C code had 32-bit `BN_ULONG`s while its arm64
+assembly works on 64-bit words: every Montgomery multiplication came out
+wrong. EC keys failed (`point is not on curve`), RSA key generation never
+ended, `tls.createSecureContext()` never returned, and node hung at exit
+once `tls` was loaded, so `claude --version` printed and then hung. The fix
+is in [renkuos-nodejs](https://github.com/rainygirl/renkuos-nodejs)
+(revision 4).
 
-- an EC key pair fails: `error:0800006B:elliptic curve routines::point is not
-  on curve`;
-- a certificate's public key fails to decode (`X509_PUBKEY_get0:decode
-  error`), so `--use-openssl-ca` connections fail;
-- `tls.createSecureContext()` never returns, so an `https` request to the API
-  hangs;
-- after `require('tls')`, node crashes in a thread at exit and the process
-  never ends - so even `claude --version` prints and then hangs.
-
-The system's own OpenSSL 3.5.9 on the same machine works (`openssl s_client`
-to the API verifies). So the fix belongs in `nodejs_bin` - built against the
-system OpenSSL (`--shared-openssl`) or with its bundled one fixed - not here.
-Until then `install.sh` tests for it (an EC key pair, which fails at once
-with no network) and stops with a message instead of leaving a launcher that
-hangs.
+`install.sh` still tests node's OpenSSL first (an EC key pair: it fails at
+once, with no network) and stops with a message on a node that has the bug,
+instead of leaving a launcher that hangs.
 
 ripgrep: no repository has an arm64 package yet. [`ripgrep-arm64/`](ripgrep-arm64)
 builds ripgrep 14.1.1 natively on RenkuOS arm64 (`rust_bin` 1.90.0,
 crates vendored, no network) and packages it as
-`ripgrep-14.1.1-1-arm64.hpkg`; it is not published. Without `rg` the
-installer stops and says so.
+`ripgrep-14.1.1-1-arm64.hpkg`. Without `rg` the installer stops and says
+so.
 
 ```sh
 ripgrep-arm64/fetch-source.sh                   # any machine with cargo
@@ -166,7 +165,8 @@ pkgman install ./ripgrep-14.1.1-1-arm64.hpkg    # on RenkuOS arm64
 
 Tested there: the build (41 s), `rg --version` (NEON), a search with Korean
 text, `--files`; installing the package; `install.sh` with no `rg` (stops
-with the hint), with `rg` (stops at the OpenSSL test), and `--uninstall`.
+with the hint), with `rg` and node 24.21.0-3 (stops at the OpenSSL test),
+with node 24.21.0-4 (installs), and `--uninstall`.
 
 ## Memory, and why swap is not the answer
 

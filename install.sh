@@ -164,17 +164,17 @@ node_major=$(node -p "process.versions.node.split('.')[0]" 2>/dev/null) ||
 note "node $(node -v) ($(node -p 'process.platform + "/" + process.arch'))"
 
 # Claude Code talks to its API over TLS, through the OpenSSL built into Node.
-# nodejs_bin 24.21.0-3 on arm64 has a broken one: EC keys are "not on curve",
-# certificate public keys fail to decode, and the first TLS context never
-# comes back (the system's own OpenSSL on the same machine is fine). Claude
-# Code would then hang at start. An EC key pair is the quick test: it fails
-# at once and needs no network.
+# nodejs_bin 24.21.0-3 on arm64 has a broken one, built with the 32-bit x86
+# configuration under its arm64 assembly: EC keys are "not on curve" and the
+# first TLS context never comes back, so Claude Code would hang at start
+# (fixed in 24.21.0-4). An EC key pair is the quick test: it fails at once
+# and needs no network.
 node -e "require('crypto').generateKeyPairSync('ec', {namedCurve: 'P-256'})" \
 	>/dev/null 2>&1 < /dev/null ||
 	die "this node's built-in OpenSSL is broken (an EC key pair fails), so
        Claude Code could not reach its API. On arm64 this is nodejs_bin
-       24.21.0-3; it needs a nodejs_bin with working crypto."
-note "ripgrep $(rg --version | head -1 | awk '{print $2}')"
+       24.21.0-3: pkgman update nodejs_bin (24.21.0-4 or later has the fix)."
+note "ripgrep $(rg --version | head -1 | sed 's/^ripgrep //; s/ .*//')"
 
 mkdir -p "$bindir" "$prefix/lib"
 

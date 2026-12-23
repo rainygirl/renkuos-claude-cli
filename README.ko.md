@@ -1,9 +1,8 @@
 # RenkuOS에서 Claude Code 쓰기
 
 Anthropic의 Claude Code를 RenkuOS(와 Haiku)에서 네이티브로 돌리는 비공식 설치
-스크립트입니다. 32비트 x86(`x86_gcc2`)과 `x86_64` 둘 다 지원합니다. 설치
-스크립트는 `arm64`도 처리하지만 지금은 중간에 멈춥니다. [arm64](#arm64)를
-참고하세요.
+스크립트입니다. 32비트 x86(`x86_gcc2`), `x86_64`, `arm64`를 지원합니다(arm64는
+`nodejs_bin` 24.21.0-4 이상이 필요합니다. [arm64](#arm64)를 참고하세요).
 
 포크도 패치도 아닙니다. 아직 순수 JavaScript였던 마지막 릴리스의 npm tarball을
 그대로 받아서, HaikuPorts가 이미 제공하는 Node 위에서 실행할 뿐입니다.
@@ -116,7 +115,10 @@ exec node ~/config/non-packaged/lib/claude-code/cli.js "$@"
   - `x86_64`: RenkuOS hrev60072+221, QEMU (2026-12-23). 설치,
     `claude --version`, 테마 선택을 거쳐 `/login` URL이 나오는 화면까지,
     `--uninstall`. 로그인한 세션은 `x86_64`에서 아직 돌려보지 않았습니다.
-  - `arm64`: 아래를 참고하세요.
+  - `arm64`: RenkuOS hrev60072+2419(CI 이미지), QEMU (2026-12-23),
+    `nodejs_bin` 24.21.0-4와 아래의 ripgrep. 설치, `claude --version`, TUI,
+    가짜 Messages API로 프롬프트·권한 요청·도구 호출, `claude -p`로 실제
+    API에 TLS 연결(더미 키라 "Invalid API key"). 로그인은 하지 않았습니다.
 
 ## arm64
 
@@ -125,30 +127,26 @@ exec node ~/config/non-packaged/lib/claude-code/cli.js "$@"
 없는데 그 저장소가 설정되어 있지 않으면 설치 스크립트가 추가합니다. 힙 상한은
 `x86_64`처럼 Node에 맡깁니다.
 
-**아직 Claude Code가 돌지는 않습니다.** `nodejs_bin` 24.21.0-3에 내장된
-OpenSSL이 망가져 있습니다(2026-12-23, RenkuOS arm64 CI 이미지 hrev60072+2419,
-QEMU에서 확인).
+**`nodejs_bin` 24.21.0-4 이상이 필요합니다.** 24.21.0-3에 내장된 OpenSSL은
+잘못된 설정으로 컴파일되어 있었습니다. Node의 `deps/openssl/config/*.h`는
+`__linux`와 CPU 종류로 플랫폼별 OpenSSL 설정을 고르고, 그 밖의 경우에는
+Haiku를 포함해 모두 `linux-elf`(32비트 x86) 설정으로 넘어갑니다. 그래서
+OpenSSL의 C 코드는 `BN_ULONG`을 32비트로, arm64 어셈블리는 64비트 워드로 다뤄
+몽고메리 곱셈 결과가 전부 틀렸습니다. EC 키 생성 실패(`point is not on
+curve`), 끝나지 않는 RSA 키 생성, 돌아오지 않는 `tls.createSecureContext()`,
+`tls`를 불러온 뒤 종료 시 멈춤(그래서 `claude --version`도 버전을 찍고 멈춤)이
+모두 이 때문이었습니다. 수정은
+[renkuos-nodejs](https://github.com/rainygirl/renkuos-nodejs)의 revision 4에
+있습니다.
 
-- EC 키 쌍 생성이 실패합니다: `error:0800006B:elliptic curve routines::point is
-  not on curve`.
-- 인증서 공개키 디코딩이 실패합니다(`X509_PUBKEY_get0:decode error`). 그래서
-  `--use-openssl-ca`로 연결해도 실패합니다.
-- `tls.createSecureContext()`가 돌아오지 않아서, API로 가는 `https` 요청이
-  멈춥니다.
-- `require('tls')` 뒤에는 종료할 때 스레드 하나가 크래시해서 프로세스가 끝나지
-  않습니다. 그래서 `claude --version`조차 버전을 찍고 멈춥니다.
-
-같은 머신의 시스템 OpenSSL 3.5.9는 정상입니다(`openssl s_client`로 API 인증서
-검증 통과). 따라서 고칠 곳은 여기가 아니라 `nodejs_bin`입니다. 시스템
-OpenSSL로 빌드하거나(`--shared-openssl`) 내장 OpenSSL을 고쳐야 합니다. 그때까지
-`install.sh`는 이것을 검사하고(EC 키 쌍. 네트워크 없이 바로 실패합니다), 멈추는
-런처를 남기는 대신 안내 메시지를 내고 중단합니다.
+`install.sh`는 여전히 설치 전에 node의 OpenSSL을 검사하고(EC 키 쌍. 네트워크
+없이 바로 실패합니다), 이 버그가 있는 node라면 멈추는 런처를 남기는 대신 안내
+메시지를 내고 중단합니다.
 
 ripgrep: arm64 패키지는 아직 어느 저장소에도 없습니다.
 [`ripgrep-arm64/`](ripgrep-arm64)가 RenkuOS arm64에서 ripgrep 14.1.1을 네이티브로
 빌드하고(`rust_bin` 1.90.0, crate는 미리 받아 두어 네트워크 불필요)
-`ripgrep-14.1.1-1-arm64.hpkg`로 패키징합니다. 이 패키지는 아직 배포하지
-않았습니다. `rg`가 없으면 설치 스크립트가 그렇다고 알리고 멈춥니다.
+`ripgrep-14.1.1-1-arm64.hpkg`로 패키징합니다. `rg`가 없으면 설치 스크립트가 그렇다고 알리고 멈춥니다.
 
 ```sh
 ripgrep-arm64/fetch-source.sh                   # cargo가 있는 아무 머신
@@ -158,8 +156,9 @@ pkgman install ./ripgrep-14.1.1-1-arm64.hpkg    # RenkuOS arm64에서
 ```
 
 그곳에서 테스트한 것: 빌드(41초), `rg --version`(NEON), 한글이 든 검색,
-`--files`, 패키지 설치, `rg` 없이 `install.sh`(안내를 내고 멈춤), `rg`가 있을
-때(OpenSSL 검사에서 멈춤), `--uninstall`.
+`--files`, 패키지 설치, `rg` 없이 `install.sh`(안내를 내고 멈춤), `rg`와 node
+24.21.0-3일 때(OpenSSL 검사에서 멈춤), node 24.21.0-4일 때(설치됨),
+`--uninstall`.
 
 ## 메모리, 그리고 스왑이 답이 아닌 이유
 
