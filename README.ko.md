@@ -49,6 +49,27 @@ $ claude --version
 
 ## 설치
 
+### 패키지로
+
+`claude_code` 패키지가 RenkuOS 패키지 저장소
+(`https://pkgman.rainygirl.com/arm64`, `/x86_64`, `/x86_gcc2`)에 있습니다.
+R AppMarket에서 설치하거나 다음 명령을 쓰세요.
+
+```sh
+pkgman install claude_code
+```
+
+Node와 ripgrep도 함께 설치됩니다. Claude Code 본체는 Anthropic의 약관상
+재배포할 수 없어 패키지에 들어 있지 않습니다. `claude`를 처음 실행하면
+`install.sh`와 같은 npm 파일(19 MB)을 받아 SHA-512를 확인하고
+`~/config/non-packaged/lib/claude-code`에 풉니다. 패키지를 제거해도 이 폴더는
+남으니 직접 지우세요. 패키지는 `tools/make-hpkg.sh`로 만듭니다.
+
+`install.sh`가 `~/config/non-packaged/bin`에 넣은 `claude`가 있으면 PATH에서
+그쪽이 먼저이고, 패키지와 함께 있어도 그대로 동작합니다.
+
+### 스크립트로
+
 RenkuOS 머신에서:
 
 ```sh

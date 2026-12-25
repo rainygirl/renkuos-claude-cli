@@ -51,6 +51,28 @@ $ claude --version
 
 ## Install
 
+### As a package
+
+`claude_code` is in the RenkuOS package repository
+(`https://pkgman.rainygirl.com/arm64`, `/x86_64` or `/x86_gcc2`): install it
+from R AppMarket, or with
+
+```sh
+pkgman install claude_code
+```
+
+It brings Node and ripgrep along. Claude Code itself is not in the package,
+because Anthropic's terms do not allow redistributing it: the first run of
+`claude` downloads the same npm tarball as `install.sh` (19 MB), checks its
+SHA-512 and unpacks it to `~/config/non-packaged/lib/claude-code`. That
+folder stays when the package is uninstalled; delete it by hand.
+`tools/make-hpkg.sh` builds the package.
+
+A `claude` that `install.sh` put into `~/config/non-packaged/bin` comes first
+on the PATH and keeps working next to the package.
+
+### With the script
+
 On the RenkuOS machine:
 
 ```sh

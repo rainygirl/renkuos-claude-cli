@@ -1,0 +1,75 @@
+#!/bin/sh
+# claude - Claude Code on RenkuOS/Haiku (package claude_code).
+#
+# There is no Claude Code binary for this OS, so this runs the last pure-JS
+# npm release on the packaged Node. Claude Code is Anthropic's and may not be
+# redistributed, so the package does not contain it: the first run downloads
+# the unmodified npm tarball, checks its SHA-512 and unpacks it to
+# ~/config/non-packaged/lib/claude-code, where install.sh puts it too.
+# https://github.com/rainygirl/renkuos-claude-cli
+version=2.1.112
+sha512=9FUgJ0EOvILyhIqxFKNVliebiUjL68dwpEW3eGSSe0vkVDJ1c5qMDNWc22gW3zkD7zRAqtfQPSGv0t4vMM2DPA==
+url=https://registry.npmjs.org/@anthropic-ai/claude-code/-/claude-code-$version.tgz
+parent=$HOME/config/non-packaged/lib
+libdir=$parent/claude-code
+
+die() { echo "claude: $*" >&2; exit 1; }
+
+download() {
+	cat >&2 <<EOF
+Claude Code $version is not on this machine yet. Downloading it from npm (19 MB).
+It is Anthropic's software, used under Anthropic's terms:
+https://code.claude.com/docs/en/legal-and-compliance
+EOF
+	# nodejs_bin 24.21.0-3 on arm64 has a broken OpenSSL: TLS would hang.
+	node -e "require('crypto').generateKeyPairSync('ec', {namedCurve: 'P-256'})" \
+		>/dev/null 2>&1 </dev/null ||
+		die "this Node does not run, or its OpenSSL is broken. Try: pkgman update"
+	mkdir -p "$parent" || exit 1
+	tmp=$(mktemp -d "$parent/.claude-code.XXXXXX") || exit 1
+	trap 'rm -rf "$tmp"' EXIT
+	trap 'exit 1' INT TERM HUP
+	node -e '
+const [url, want, out] = process.argv.slice(1);
+(async () => {
+	const r = await fetch(url);
+	if (!r.ok) throw new Error("HTTP " + r.status);
+	const data = Buffer.from(await r.arrayBuffer());
+	const got = require("crypto").createHash("sha512").update(data).digest("base64");
+	if (got !== want) throw new Error("the checksum does not match");
+	require("fs").writeFileSync(out, data);
+})().catch(e => {
+	console.error("claude: " + e.message + (e.cause ? " (" + e.cause.message + ")" : ""));
+	process.exit(1);
+});' "$url" "$sha512" "$tmp/cc.tgz" </dev/null || die "download failed: $url"
+	# vendor/ holds programs for Linux and macOS only.
+	tar xzf "$tmp/cc.tgz" -C "$tmp" --exclude=package/vendor ||
+		die "cannot unpack into $tmp"
+	# Another first run may have finished in the meantime.
+	if [ ! -f "$libdir/cli.js" ]; then
+		rm -rf "$libdir"
+		mv "$tmp/package" "$libdir" || die "cannot write $libdir"
+	fi
+	rm -rf "$tmp"
+	trap - EXIT INT TERM HUP
+}
+
+[ -f "$libdir/cli.js" ] || download
+
+export USE_BUILTIN_RIPGREP=0	# the npm package has ripgrep for Linux and macOS only
+export DISABLE_AUTOUPDATER=1	# newer releases are native binaries that cannot run here
+
+# 32-bit Node stops at about 522 MB of heap, whatever the RAM: allow 40% of
+# the RAM, 1024 MB at most.
+case "$(getarch 2>/dev/null) ${NODE_OPTIONS-}" in
+	*max-old-space-size*) ;;
+	x86_gcc2*|x86\ *)
+		ram=$(sysinfo -mem 2>/dev/null | sed -n '1s#.*/[[:space:]]*\([0-9][0-9]*\).*#\1#p')
+		heap=$(( ${ram:-0} / 1048576 * 40 / 100 ))
+		[ "$heap" -gt 1024 ] && heap=1024
+		if [ "$heap" -gt 0 ]; then
+			export NODE_OPTIONS="--max-old-space-size=$heap ${NODE_OPTIONS-}"
+		fi ;;
+esac
+
+exec node "$libdir/cli.js" "$@"
