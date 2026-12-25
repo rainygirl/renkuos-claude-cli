@@ -244,7 +244,9 @@ note "writing $bindir/claude"
 		echo 'esac'
 		echo ''
 	fi
-	echo "exec node \"$libdir/cli.js\" \"\$@\""
+	echo "# /login listens on localhost. Where that resolves to ::1 first it fails:"
+	echo "# Node cannot listen on IPv6 here (EINVAL)."
+	echo "exec node --dns-result-order=ipv4first \"$libdir/cli.js\" \"\$@\""
 } > "$bindir/claude"
 chmod +x "$bindir/claude"
 if [ "$heap" -gt 0 ]; then
