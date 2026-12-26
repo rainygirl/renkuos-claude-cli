@@ -128,6 +128,21 @@ exec node ~/config/non-packaged/lib/claude-code/cli.js "$@"
 - `DISABLE_AUTOUPDATER=1` - **load-bearing.** Without it Claude Code updates
   itself to 2.1.113 or later, which is the native-binary wrapper, and then
   nothing runs at all.
+- `PATH` starts with a `ps` shim (`lib/claude_code` in the package,
+  `~/config/non-packaged/lib/claude_code` from the script). When Claude Code
+  cancels a command - you press Esc, a parallel tool call fails, a command
+  times out - it looks for the command's children with GNU ps:
+  `ps -o pid --no-headers --ppid TEAM`. Haiku's ps knows none of those
+  options, prints its system info and exits 0, and Claude Code takes every
+  number in that text for a child and asks again for each, without end.
+  Within minutes it runs out of file descriptors: every Bash command then
+  fails with `Exit code 1`, hooks with `Cannot read properties of undefined
+  (reading 'setEncoding')`, and files with `EMFILE`. The shim answers that one
+  form with `ps-children`, a small program that lists a team's children from
+  the kernel (`team_info.parent`), and passes everything else to `/bin/ps`.
+  The package carries it for x86_64, arm64 and x86; the script builds it if
+  there is a C compiler, and without one the shim answers "none", so the
+  loop stops but a cancelled command's children keep running.
 
 ## Limits
 

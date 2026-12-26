@@ -1,0 +1,28 @@
+#!/bin/sh
+# ps - put first on PATH by the claude launcher, for Claude Code only.
+#
+# Claude Code finds the children of a command it cancels with GNU ps:
+#   ps -o pid --no-headers --ppid TEAM
+# Haiku's ps does not know these options: it prints its system info and
+# exits 0, and Claude then takes every number in that text for a child and
+# asks again for each, without end, until it runs out of file descriptors
+# and can start no command or hook any more. So that form is answered here,
+# with ps-children (the real children, from the kernel) or, without it, with
+# "none" and exit 1: then only the command's shell is killed. Anything else
+# goes to the system's ps.
+ppid=
+prev=
+for arg in "$@"; do
+	[ "$prev" = --ppid ] && ppid=$arg
+	prev=$arg
+done
+[ -n "$ppid" ] || exec /bin/ps "$@"
+
+dir=${0%/*}
+case $(getarch 2>/dev/null) in
+	x86_gcc2|x86) helper=$dir/ps-children.x86 ;;
+	*) helper=$dir/ps-children.$(getarch 2>/dev/null) ;;
+esac
+[ -x "$helper" ] || helper=$dir/ps-children
+[ -x "$helper" ] && exec "$helper" "$ppid"
+exit 1

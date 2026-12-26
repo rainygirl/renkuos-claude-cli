@@ -21,6 +21,9 @@
 #                                           arm64: nodejs_bin, ripgrep
 #   ~/config/non-packaged/lib/claude-code   the cli.js bundle from npm
 #   ~/config/non-packaged/bin/claude        launcher (already on the default PATH)
+#   ~/config/non-packaged/lib/claude_code   a ps shim, first on the launcher's
+#                                           PATH, and its helper, built here
+#                                           if there is a C compiler
 #
 # Two environment variables the launcher sets, both load-bearing:
 #
@@ -76,12 +79,15 @@ done
 
 bindir=$prefix/bin
 libdir=$prefix/lib/claude-code
+shimdir=$prefix/lib/claude_code
 
 if [ "$uninstall" = 1 ]; then
 	note "removing $bindir/claude"
 	rm -f "$bindir/claude"
 	note "removing $libdir"
 	rm -rf "$libdir"
+	note "removing $shimdir"
+	rm -rf "$shimdir"
 	echo
 	pkgs="nodejs20 ripgrep"
 	case $(getarch 2>/dev/null) in
@@ -219,6 +225,104 @@ if [ -z "$heap" ]; then
 fi
 [ "$heap" -ge 0 ] 2>/dev/null || die "--heap wants a number of megabytes, got: $heap"
 
+# Claude Code finds the children of a command it cancels with GNU ps
+# (ps -o pid --no-headers --ppid TEAM). Haiku's ps answers with text that
+# sends it into an endless loop, until no command or hook can start any more.
+# The launcher puts this shim first on PATH; it answers that question with
+# ps-children (built when there is a C compiler) or with "none". The copies
+# below are package/ps-shim/ps and ps-children.c; make-hpkg.sh checks they
+# still match.
+note "writing $shimdir"
+rm -rf "$shimdir"
+mkdir -p "$shimdir"
+cat > "$shimdir/ps" <<'PS_SHIM'
+#!/bin/sh
+# ps - put first on PATH by the claude launcher, for Claude Code only.
+#
+# Claude Code finds the children of a command it cancels with GNU ps:
+#   ps -o pid --no-headers --ppid TEAM
+# Haiku's ps does not know these options: it prints its system info and
+# exits 0, and Claude then takes every number in that text for a child and
+# asks again for each, without end, until it runs out of file descriptors
+# and can start no command or hook any more. So that form is answered here,
+# with ps-children (the real children, from the kernel) or, without it, with
+# "none" and exit 1: then only the command's shell is killed. Anything else
+# goes to the system's ps.
+ppid=
+prev=
+for arg in "$@"; do
+	[ "$prev" = --ppid ] && ppid=$arg
+	prev=$arg
+done
+[ -n "$ppid" ] || exec /bin/ps "$@"
+
+dir=${0%/*}
+case $(getarch 2>/dev/null) in
+	x86_gcc2|x86) helper=$dir/ps-children.x86 ;;
+	*) helper=$dir/ps-children.$(getarch 2>/dev/null) ;;
+esac
+[ -x "$helper" ] || helper=$dir/ps-children
+[ -x "$helper" ] && exec "$helper" "$ppid"
+exit 1
+PS_SHIM
+chmod +x "$shimdir/ps"
+cat > "$tmp/ps-children.c" <<'PS_CHILDREN_C'
+/*
+ * ps-children - print the teams whose parent is the given team, one per
+ * line, as `ps -o pid --no-headers --ppid TEAM` does with GNU ps. Exits 1
+ * when there are none, as GNU ps does.
+ *
+ * Claude Code kills a command's process tree that way (its bundled
+ * tree-kill). Haiku's ps knows none of those options, prints its system
+ * info and exits 0, and tree-kill then takes every number in that text for
+ * a child and asks again for each, without end: Claude runs out of file
+ * descriptors and can start no command and no hook any more.
+ *
+ * SPDX-License-Identifier: MIT
+ */
+#include <OS.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+int
+main(int argc, char** argv)
+{
+	char* end;
+	long parent;
+	int32 cookie = 0;
+	team_info info;
+	int found = 0;
+
+	if (argc != 2 || argv[1][0] == '\0') {
+		fprintf(stderr, "usage: ps-children TEAM\n");
+		return 2;
+	}
+	parent = strtol(argv[1], &end, 10);
+	if (*end != '\0')
+		return 1;
+
+	while (get_next_team_info(&cookie, &info) == B_OK) {
+		if (info.parent == parent) {
+			printf("%ld\n", (long)info.team);
+			found = 1;
+		}
+	}
+	return found ? 0 : 1;
+}
+PS_CHILDREN_C
+for cc in gcc cc; do
+	if command -v $cc >/dev/null 2>&1 &&
+		$cc -O2 -o "$shimdir/ps-children" "$tmp/ps-children.c" 2>/dev/null; then
+		break
+	fi
+done
+if [ -x "$shimdir/ps-children" ]; then
+	note "ps shim: with ps-children"
+else
+	note "ps shim: no C compiler, so a cancelled command's children are left running"
+	note "  (pkgman install haiku_devel, then run this again, to build ps-children)"
+fi
+
 note "writing $bindir/claude"
 {
 	echo '#!/bin/sh'
@@ -244,6 +348,9 @@ note "writing $bindir/claude"
 		echo 'esac'
 		echo ''
 	fi
+	echo "# Claude Code's question to GNU ps sends Haiku's ps into an endless loop;"
+	echo "# the shim in $shimdir answers it."
+	echo "PATH=\"$shimdir:\$PATH\"; export PATH"
 	echo "# /login listens on localhost. Where that resolves to ::1 first it fails:"
 	echo "# Node cannot listen on IPv6 here (EINVAL)."
 	echo "exec node --dns-result-order=ipv4first \"$libdir/cli.js\" \"\$@\""

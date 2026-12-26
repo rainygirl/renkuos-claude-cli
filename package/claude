@@ -72,6 +72,17 @@ case "$(getarch 2>/dev/null) ${NODE_OPTIONS-}" in
 		fi ;;
 esac
 
+# Claude Code asks GNU ps for the children of a command it cancels; Haiku's ps
+# answers with text that sends it into an endless loop, until no command or
+# hook can start any more. The package's ps shim answers that one question.
+for shim in "${0%/*}/../lib/claude_code" /boot/system/lib/claude_code \
+		"$HOME/config/lib/claude_code"; do
+	if [ -x "$shim/ps" ]; then
+		PATH=$shim:$PATH; export PATH
+		break
+	fi
+done
+
 # /login listens on localhost. Where that resolves to ::1 first it fails:
 # Node cannot listen on IPv6 here (EINVAL).
 exec node --dns-result-order=ipv4first "$libdir/cli.js" "$@"

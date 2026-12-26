@@ -123,6 +123,20 @@ exec node ~/config/non-packaged/lib/claude-code/cli.js "$@"
 - `DISABLE_AUTOUPDATER=1` - **없으면 안 됩니다.** 이게 없으면 Claude Code가
   스스로 2.1.113 이상으로 업데이트하는데, 그건 네이티브 바이너리 래퍼라
   그 시점부터 아예 실행이 안 됩니다.
+- `PATH` 맨 앞에 `ps` 대체 스크립트를 둡니다(패키지는 `lib/claude_code`,
+  스크립트 설치는 `~/config/non-packaged/lib/claude_code`). Claude Code는
+  명령을 취소할 때(Esc, 병렬 도구 호출 하나의 실패, 시간 초과) 그 명령의
+  자식 프로세스를 GNU ps로 찾습니다: `ps -o pid --no-headers --ppid TEAM`.
+  Haiku의 ps는 이 옵션을 모르면서 시스템 정보를 출력하고 0으로 끝나고,
+  Claude Code는 그 안의 숫자를 모두 자식으로 여겨 하나하나 다시 묻기를
+  끝없이 반복합니다. 몇 분 안에 파일 디스크립터가 바닥나서, 그 뒤로는 모든
+  Bash 명령이 `Exit code 1`로, 훅은 `Cannot read properties of undefined
+  (reading 'setEncoding')`로, 파일 열기는 `EMFILE`로 실패합니다. 대체
+  스크립트는 이 형식만 `ps-children`(커널의 `team_info.parent`로 팀의 자식을
+  알려 주는 작은 프로그램)으로 답하고, 나머지는 `/bin/ps`로 넘깁니다.
+  패키지에는 x86_64, arm64, x86용이 들어 있고, 스크립트 설치는 C 컴파일러가
+  있으면 빌드합니다. 컴파일러가 없으면 "없음"으로 답해서 반복은 멈추지만,
+  취소한 명령의 자식 프로세스는 남습니다.
 
 ## 제약
 

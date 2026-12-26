@@ -1,6 +1,7 @@
 #!/bin/sh
 # make-hpkg.sh - make dist/claude_code-<version>-any.hpkg, the launcher
-# (package/claude) as a package. Claude Code itself is not in it: the
+# (package/claude) as a package, with its ps shim (package/ps-shim) and the
+# shim's helper for every architecture: run tools/cross-build.sh all first. Claude Code itself is not in it: the
 # launcher downloads it on the first run. The version is in package/VERSION.
 #
 # On RenkuOS/Haiku the system's package tool is used; anywhere else the Linux
@@ -22,8 +23,23 @@ grep -q "^version=$plain\$" "$here/package/claude" ||
 
 stage=$here/dist/.stage
 rm -rf "$stage"
-mkdir -p "$stage/bin" "$stage/documentation/packages/$name"
+# install.sh carries copies of the shim; they must not drift apart.
+for pair in "PS_SHIM ps" "PS_CHILDREN_C ps-children.c"; do
+	set -- $pair
+	sed -n "/<<'$1'\$/,/^$1\$/p" "$here/install.sh" | sed '1d;$d' |
+		cmp -s - "$here/package/ps-shim/$2" ||
+		{ echo "error: install.sh's copy of package/ps-shim/$2 differs" >&2; exit 1; }
+done
+for arch in x86_64 arm64 x86; do
+	[ -f "$here/dist/ps-children.$arch" ] ||
+		{ echo "error: no dist/ps-children.$arch: run tools/cross-build.sh all" >&2; exit 1; }
+done
+mkdir -p "$stage/bin" "$stage/lib/$name" "$stage/documentation/packages/$name"
 install -m 0755 "$here/package/claude" "$stage/bin/claude"
+install -m 0755 "$here/package/ps-shim/ps" "$stage/lib/$name/ps"
+for arch in x86_64 arm64 x86; do
+	install -m 0755 "$here/dist/ps-children.$arch" "$stage/lib/$name/ps-children.$arch"
+done
 install -m 0644 "$here"/README*.md "$here/LICENSE" \
 	"$stage/documentation/packages/$name/"
 
